@@ -6,6 +6,7 @@
 pub fn meets_min_support(count: u64, total: u64, minimum_bps: u32) -> bool
     requires { total > 0 }
     requires { count <= total }
+    requires { total <= u64::MAX / 10_000 }
     requires { minimum_bps <= 10_000 }
     ensures { result ≡ (count * 10_000 >= total * (minimum_bps as u64)) }
 {
