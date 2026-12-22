@@ -1,0 +1,7 @@
+target/
+bazel-*
+*.log
+*.xlsx
+*.csv
+*.parquet
+.DS_Store
