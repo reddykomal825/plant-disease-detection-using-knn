@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.py[cod]
+.streamlit/secrets.toml
+dataset/raw/
+dataset/*.csv
+models/*.joblib
+reports/metrics.json
+reports/confusion_matrix.png
+images/*.png
+.DS_Store
