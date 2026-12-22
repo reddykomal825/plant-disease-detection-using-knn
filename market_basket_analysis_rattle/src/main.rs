@@ -71,3 +71,136 @@ mod tests {
         assert_eq!(ratio_basis_points(5,4), None);
     }
 }
+
+
+// Full Apriori mining layer. Inputs must be normalized and sorted by
+// validate_transactions before mining. Counts use u128 for safe threshold math.
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Clone, Debug)]
+pub struct MiningConfig {
+    pub min_support_bps: u32,
+    pub min_confidence_bps: u32,
+    pub max_itemset_size: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct MiningResult {
+    pub transaction_count: u64,
+    pub frequent_itemsets: Vec<ItemsetCount>,
+    pub rules: Vec<AssociationRule>,
+}
+
+fn candidate_subsets(items: &[String]) -> Vec<Vec<String>> {
+    fn walk(items: &[String], start: usize, current: &mut Vec<String>, out: &mut Vec<Vec<String>>) {
+        for i in start..items.len() {
+            current.push(items[i].clone());
+            out.push(current.clone());
+            walk(items, i + 1, current, out);
+            current.pop();
+        }
+    }
+    let mut out = Vec::new();
+    walk(items, 0, &mut Vec::new(), &mut out);
+    out
+}
+
+fn join_and_prune(previous: &[Vec<String>], k: usize) -> Vec<Vec<String>> {
+    let known: BTreeSet<Vec<String>> = previous.iter().cloned().collect();
+    let mut candidates = BTreeSet::new();
+    for i in 0..previous.len() {
+        for j in (i + 1)..previous.len() {
+            let left = &previous[i];
+            let right = &previous[j];
+            if left.len() != k - 1 || right.len() != k - 1 { continue; }
+            if left[..k - 2] != right[..k - 2] { continue; }
+            let mut candidate = left.clone();
+            if let Some(last) = right.last() { candidate.push(last.clone()); }
+            candidate.sort();
+            candidate.dedup();
+            if candidate.len() != k { continue; }
+            let all_subsets_frequent = candidate.iter().all(|removed| {
+                let subset: Vec<String> = candidate.iter().filter(|x| *x != removed).cloned().collect();
+                known.contains(&subset)
+            });
+            if all_subsets_frequent { candidates.insert(candidate); }
+        }
+    }
+    candidates.into_iter().collect()
+}
+
+fn frequent_at_threshold(count: u64, total: u64, threshold_bps: u32) -> bool {
+    total > 0 && (count as u128) * 10_000u128 >= (total as u128) * (threshold_bps as u128)
+}
+
+pub fn apriori(transactions: &[Transaction], config: &MiningConfig) -> MiningResult {
+    let total = transactions.len() as u64;
+    if total == 0 || config.min_support_bps > 10_000 || config.min_confidence_bps > 10_000 {
+        return MiningResult { transaction_count: total, frequent_itemsets: Vec::new(), rules: Vec::new() };
+    }
+
+    let mut singleton_items = BTreeSet::new();
+    for transaction in transactions {
+        for item in &transaction.items { singleton_items.insert(item.clone()); }
+    }
+    let mut previous: Vec<Vec<String>> = singleton_items.into_iter().map(|x| vec![x]).collect();
+    let mut all_frequent = Vec::new();
+    let mut counts_by_itemset: BTreeMap<Vec<String>, u64> = BTreeMap::new();
+
+    let mut k = 1usize;
+    while !previous.is_empty() && k <= config.max_itemset_size {
+        let mut current = Vec::new();
+        for candidate in &previous {
+            let count = support_count(transactions, candidate);
+            if frequent_at_threshold(count, total, config.min_support_bps) {
+                current.push(candidate.clone());
+                counts_by_itemset.insert(candidate.clone(), count);
+                all_frequent.push(ItemsetCount { items: candidate.clone(), count });
+            }
+        }
+        if current.is_empty() { break; }
+        previous = join_and_prune(&current, k + 1);
+        k += 1;
+    }
+
+    let rules = build_rules(&counts_by_itemset, total, config.min_confidence_bps);
+    all_frequent.sort_by(|a, b| a.items.len().cmp(&b.items.len()).then(a.items.cmp(&b.items)));
+    MiningResult { transaction_count: total, frequent_itemsets: all_frequent, rules }
+}
+
+fn build_rules(
+    counts: &BTreeMap<Vec<String>, u64>,
+    total: u64,
+    min_confidence_bps: u32,
+) -> Vec<AssociationRule> {
+    let mut rules = Vec::new();
+    for (items, &union_count) in counts {
+        if items.len() < 2 { continue; }
+        for antecedent in candidate_subsets(items) {
+            if antecedent.len() == items.len() { continue; }
+            let antecedent_count = match counts.get(&antecedent) {
+                Some(value) if *value > 0 => *value,
+                _ => continue,
+            };
+            let consequent: Vec<String> = items.iter()
+                .filter(|item| !antecedent.contains(item)).cloned().collect();
+            let consequent_count = match counts.get(&consequent) {
+                Some(value) if *value > 0 => *value,
+                _ => continue,
+            };
+            let confidence_bps = ((union_count as u128) * 10_000u128 / (antecedent_count as u128)) as u64;
+            if confidence_bps < min_confidence_bps as u64 { continue; }
+            let support_bps = ((union_count as u128) * 10_000u128 / (total as u128)) as u64;
+            let lift_milli = ((union_count as u128) * (total as u128) * 1_000u128
+                / ((antecedent_count as u128) * (consequent_count as u128))) as u64;
+            rules.push(AssociationRule {
+                antecedent, consequent, support_count: union_count,
+                support_bps, confidence_bps, lift_milli,
+            });
+        }
+    }
+    rules.sort_by(|a, b| b.confidence_bps.cmp(&a.confidence_bps)
+        .then(b.lift_milli.cmp(&a.lift_milli))
+        .then(a.antecedent.cmp(&b.antecedent)));
+    rules
+}
