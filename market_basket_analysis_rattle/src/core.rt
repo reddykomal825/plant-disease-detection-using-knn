@@ -1,0 +1,13 @@
+#![targets("x86_64-linux")]
+
+/// Check a minimum support threshold using integer cross multiplication.
+/// The caller supplies counts from a non-empty transaction database.
+#[total]
+pub fn meets_min_support(count: u64, total: u64, minimum_bps: u32) -> bool
+    requires { total > 0 }
+    requires { count <= total }
+    requires { minimum_bps <= 10_000 }
+    ensures { result ≡ (count * 10_000 >= total * (minimum_bps as u64)) }
+{
+    count * 10_000 >= total * (minimum_bps as u64)
+}
