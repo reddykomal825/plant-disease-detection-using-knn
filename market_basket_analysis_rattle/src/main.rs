@@ -191,8 +191,18 @@ fn build_rules(
             let confidence_bps = ((union_count as u128) * 10_000u128 / (antecedent_count as u128)) as u64;
             if confidence_bps < min_confidence_bps as u64 { continue; }
             let support_bps = ((union_count as u128) * 10_000u128 / (total as u128)) as u64;
-            let lift_milli = ((union_count as u128) * (total as u128) * 1_000u128
-                / ((antecedent_count as u128) * (consequent_count as u128))) as u64;
+            let lift_numerator = match (union_count as u128)
+                .checked_mul(total as u128)
+                .and_then(|value| value.checked_mul(1_000u128)) {
+                    Some(value) => value,
+                    None => continue,
+                };
+            let lift_denominator = match (antecedent_count as u128)
+                .checked_mul(consequent_count as u128) {
+                    Some(value) if value > 0 => value,
+                    _ => continue,
+                };
+            let lift_milli = (lift_numerator / lift_denominator) as u64;
             rules.push(AssociationRule {
                 antecedent, consequent, support_count: union_count,
                 support_bps, confidence_bps, lift_milli,
@@ -203,4 +213,43 @@ fn build_rules(
         .then(b.lift_milli.cmp(&a.lift_milli))
         .then(a.antecedent.cmp(&b.antecedent)));
     rules
+}
+
+
+#[cfg(test)]
+mod apriori_tests {
+    use super::*;
+
+    fn basket(id: &str, names: &[&str]) -> Transaction {
+        Transaction { id: id.to_string(), items: names.iter().map(|x| x.to_string()).collect() }
+    }
+
+    #[test]
+    fn apriori_finds_pair_and_generates_directional_rules() {
+        let mut transactions = vec![
+            basket("1", &["bread", "milk"]),
+            basket("2", &["bread", "milk"]),
+            basket("3", &["bread"]),
+            basket("4", &["milk"]),
+        ];
+        validate_transactions(&mut transactions);
+        let result = apriori(&transactions, &MiningConfig {
+            min_support_bps: 5_000,
+            min_confidence_bps: 5_000,
+            max_itemset_size: 3,
+        });
+        assert_eq!(result.transaction_count, 4);
+        assert!(result.frequent_itemsets.iter().any(|x| x.items == vec!["bread".to_string(), "milk".to_string()] && x.count == 2));
+        assert!(result.rules.iter().any(|r| r.antecedent == vec!["bread".to_string()] && r.consequent == vec!["milk".to_string()]));
+    }
+
+    #[test]
+    fn apriori_handles_empty_database_and_invalid_thresholds() {
+        let empty: Vec<Transaction> = Vec::new();
+        let result = apriori(&empty, &MiningConfig {
+            min_support_bps: 500, min_confidence_bps: 500, max_itemset_size: 4,
+        });
+        assert!(result.frequent_itemsets.is_empty());
+        assert!(result.rules.is_empty());
+    }
 }
